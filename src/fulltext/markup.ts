@@ -7,11 +7,20 @@
 
 const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: '\'', nbsp: ' ', ndash: '–', mdash: '—', hellip: '…', times: '×', minus: '−' }
 
+function decodeCodePoint(entity: string, codePoint: number): string {
+  return codePoint > 0 && codePoint <= 0x10ffff && (codePoint < 0xd800 || codePoint > 0xdfff)
+    ? String.fromCodePoint(codePoint)
+    : entity
+}
+
 export function decodeEntities(text: string): string {
   return text
-    .replace(/&#x([0-9a-f]+);/gi, (_all, hex: string) => String.fromCodePoint(parseInt(hex, 16)))
-    .replace(/&#(\d+);/g, (_all, code: string) => String.fromCodePoint(Number(code)))
-    .replace(/&([a-z]+);/gi, (all, name: string) => ENTITIES[name.toLowerCase()] ?? all)
+    .replace(/&#x([0-9a-f]+);/gi, (all, hex: string) => decodeCodePoint(all, parseInt(hex, 16)))
+    .replace(/&#(\d+);/g, (all, code: string) => decodeCodePoint(all, Number(code)))
+    .replace(/&([a-z]+);/gi, (all, name: string) => {
+      const key = name.toLowerCase()
+      return Object.hasOwn(ENTITIES, key) ? ENTITIES[key]! : all
+    })
 }
 
 function tidy(text: string): string {

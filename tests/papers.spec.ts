@@ -292,6 +292,33 @@ describe('the paper tools', () => {
     await run(tools, 'paper_cite', { ids: ['10.1000/a'], format: 'text', locale: 'zh-CN' })
     expect(seen.at(-1)).toBe('https://doi.org/10.1000/a')
   })
+  it('cleans inline registry markup in text citations without changing structured output', async () => {
+    const registryText = 'Méndez &amp; Lee. <i>Notes on <jats:italic>species</jats:italic></i>. 2 < 3 &#9999999;.'
+    const { http } = web((_url, init) => new Headers(init?.headers).get('accept')?.startsWith('text/x-bibliography')
+      ? new Response(registryText, { headers: { 'content-type': 'text/x-bibliography' } })
+      : { title: '<i>Original</i> &amp; unchanged' })
+    const tools = createPaperTools({ http, settings: settings(), cache: new TextCache(undefined), pdfText: async () => '' })
+    const text = await run(tools, 'paper_cite', { ids: ['10.1000/a'], format: 'text', style: 'apa', locale: 'en-US' })
+    expect(text).toContain('Méndez & Lee. Notes on species. 2 < 3 &#9999999;.')
+    const json = await run(tools, 'paper_cite', { ids: ['10.1000/a'], format: 'csljson' })
+    expect(json).toContain('<i>Original</i> &amp; unchanged')
+  })
+
+  it('skips paper_cite headings without any lookups and still checks the next reference', async () => {
+    const { http, seen } = web(() => undefined)
+    const tools = createPaperTools({ http, settings: settings(), cache: new TextCache(undefined), pdfText: async () => '' })
+    const heading = 'Citations from the DOI registries (style apa): 3 of 3.'
+    const skipped = await run(tools, 'reference_verify', { references: [heading, 'Not cited:'] })
+    expect(skipped).toContain('2 skipped')
+    expect(skipped).toContain('[1] NOT PARSED')
+    expect(seen).toEqual([])
+
+    const mixed = await run(tools, 'reference_verify', { references: [heading, '10.1000/missing'] })
+    expect(mixed).toContain('1 not found, 1 skipped')
+    expect(mixed).toContain('[2] NOT FOUND')
+    expect(seen).toHaveLength(2)
+  })
+
   it('saves an open PDF inside the workspace only', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'academic-ws-'))
     try {

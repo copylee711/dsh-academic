@@ -6,7 +6,7 @@
 import { mkdir, realpath, writeFile } from 'node:fs/promises'
 import { join, relative, resolve, sep } from 'node:path'
 import { defineTool } from '@deepseek-ai/dsh-tools'
-import { findSection, outlineOf } from '../fulltext/markup.js'
+import { decodeEntities, findSection, outlineOf } from '../fulltext/markup.js'
 import { isPublicUrl, parsePaperId, resolveFullText, type FullText, type PaperId, type TextCache } from '../fulltext/resolve.js'
 import type { WebBrowser } from '../browser/session.js'
 import type { Http } from '../net/http.js'
@@ -334,7 +334,10 @@ export function createPaperTools(host: PaperHost): ToolDefinition[] {
           if (doi === undefined && (id?.kind === 'pmid' || id?.kind === 'pmcid')) doi = (await epmcRecord(id.kind === 'pmid' ? { pmid: id.id } : { pmcid: id.id }, reach))?.doi
           if (doi === undefined) { problems.push(`${raw}: no DOI known for it, so no registry citation. Use paper_get and build the reference from its fields.`); continue }
           const text = (await reach.http.text(`https://doi.org/${encodeURI(doi)}`, { headers: { accept }, signal: exec.signal, retries: 1 })).trim()
-          entries.push(input.format === 'bibtex' ? text.replace(/^\s+@/, '@') : text)
+          // Some registries return inline markup even for text/x-bibliography.
+          entries.push(input.format === 'text'
+            ? decodeEntities(text.replace(/<\/?(?:i|b|em|strong|span|(?:jats:)?(?:italic|bold|sup|sub|sc|small-caps))(?=[\s/>])[^>]*>/gi, ''))
+            : text)
         } catch (error) {
           if (exec.signal.aborted) throw error
           problems.push(`${raw}: ${(error as { status?: number }).status === 404 ? 'this DOI does not exist' : why(error)}`)
@@ -360,10 +363,16 @@ export function createPaperTools(host: PaperHost): ToolDefinition[] {
       if (references.length === 0) throw new Error('references is empty.')
       const reach = reachOf(exec.signal)
       const lines: string[] = []
-      const counts = { verified: 0, check: 0, not_found: 0, failed: 0 }
+      const counts = { verified: 0, check: 0, not_found: 0, skipped: 0, failed: 0 }
       // Each lookup in the browser takes several seconds; a long list gets only so many.
       const budget = { browser: 8 }
       for (const [index, reference] of references.entries()) {
+        // The headings emitted by paper_cite are often pasted with the references.
+        if (/^Citations from the DOI registries \([^\r\n]+\): \d+ of \d+\.$/.test(reference) || reference === 'Not cited:') {
+          counts.skipped++
+          lines.push(`[${String(index + 1)}] NOT PARSED — ${reference} (paper_cite heading)`)
+          continue
+        }
         try {
           const checked = await verifyReference(reference, reach, budget)
           counts[checked.verdict]++
@@ -374,7 +383,7 @@ export function createPaperTools(host: PaperHost): ToolDefinition[] {
           lines.push(`[${String(index + 1)}] COULD NOT CHECK — ${reference.slice(0, 160)}\n    ! ${why(error)}`)
         }
       }
-      const summary = `${String(counts.verified)} verified, ${String(counts.check)} to check, ${String(counts.not_found)} not found${counts.failed > 0 ? `, ${String(counts.failed)} could not be checked` : ''} (of ${String(references.length)}).`
+      const summary = `${String(counts.verified)} verified, ${String(counts.check)} to check, ${String(counts.not_found)} not found${counts.failed > 0 ? `, ${String(counts.failed)} could not be checked` : ''}${counts.skipped > 0 ? `, ${String(counts.skipped)} skipped` : ''} (of ${String(references.length)}).`
       return { text: `${summary}\nVERIFIED = a record with this title, first author and year exists. CHECK = found, but something differs. NOT FOUND = no such DOI or no record with this title; do not present it as a real reference without finding it first.\n${untrusted(lines.join('\n'))}` }
     },
     presentCall: args => ({ card: 'generic', title: `核验参考文献：${String(((args as { references?: string[] }).references ?? []).length)} 条`, kind: 'search' }),
